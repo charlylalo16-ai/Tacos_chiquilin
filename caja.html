@@ -4,6 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>Caja — El Chiquilín</title>
+<link rel="manifest" href="manifest-caja.json">
+<meta name="theme-color" content="#1a0800">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Caja">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Fredoka+One&family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
 <style>
 :root{
@@ -623,6 +629,7 @@ window.toggleAuto=()=>{
   toast(autoPrint?'🟢 Auto impresión activada':'⭕ Auto impresión desactivada');
   if(autoPrint&&btChar&&pendientes.length>0) setTimeout(imprimirSiguiente,500);
 };
+if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
 </script>
 </body>
 </html>

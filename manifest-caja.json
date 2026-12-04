@@ -1,0 +1,16 @@
+{
+  "name": "Caja - El Chiquilín",
+  "short_name": "Caja",
+  "description": "Pantalla de caja - Tacos El Chiquilín",
+  "start_url": "./caja.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1a0800",
+  "theme_color": "#1a0800",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
