@@ -1650,7 +1650,7 @@ window.confirmarCobroParcial=async()=>{
       pedido:pedidoParcial,detalle,platos:platosParcial,total:tot,billete:metodoPagoParcial==='efectivo'?(bil||null):null,cambio:cam,metodoPago:metodoPagoParcial,
       hora:now.toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'}),fecha:now.toLocaleDateString('es-MX'),
       cobradoPor:S?.nombre||'',impreso:false,dividido:true,ts:serverTimestamp()};
-    await addDoc(collection(db,'historial'),td);
+    const histATiempo=await guardarHistorialSinBloquear(td);
 
     // Descontar lo cobrado de la mesa (no vaciar todo)
     seleccionadas.forEach(l=>{
@@ -1690,7 +1690,7 @@ window.confirmarCobroParcial=async()=>{
 
     if(quedaTotal===0){c('ov-mesa');}
     else{renderPedMod();pagoParcialSel={};renderLineasParcial();$('parcial-billete').value='';$('parcial-cambio').textContent='$—';}
-    toast('✅ Cobrado $'+tot+(quedaTotal>0?' — Falta $'+quedaTotal:''));
+    toast('✅ Cobrado $'+tot+(quedaTotal>0?' — Falta $'+quedaTotal:'')+(histATiempo?'':' — guardando ticket, no cierres la app'));
   }catch(e){
     toast('❌ Error al cobrar: '+e.message);
   }finally{
@@ -1755,13 +1755,13 @@ window.confirmarCobro=async()=>{
       if(p) detalle[id]={cant:c,precio:p.precio,nombre:p.nombre,subtotal:p.precio*c};
     });
     const td={folio,mesa:m.nombre,tipo:m.tipo||'mesa',cliente:m.cliente||'',telefono:m.telefono||'',direccion:m.direccion||'',notaGeneral:m.notaGeneral||'',pedido:JSON.parse(JSON.stringify(m.pedido)),detalle,platos:JSON.parse(JSON.stringify(platosTemp)),total:tot,billete:metodoPago==='efectivo'?(bil||null):null,cambio:cam,metodoPago,hora:now.toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'}),fecha:now.toLocaleDateString('es-MX'),cobradoPor:S?.nombre||'',impreso:false,ts:serverTimestamp()};
-    await addDoc(collection(db,'historial'),td);
+    const histATiempo=await guardarHistorialSinBloquear(td);
     liberarMesasUnidas(m,mesas);
     m.pedido={};m.platos={};m.abierta=false;m.cliente='';m.telefono='';m.direccion='';m.abiertaPor='';m.ticketCajaId=null;m.notaGeneral='';m.abiertaEn=null;pedTmp={};platosTemp={};
     await saveMesas();
     c('ov-mesa');
-    const msg=metodoPago!=='efectivo'?('✅ $'+tot+' cobrado con '+(metodoPago==='tarjeta'?'tarjeta':'transferencia')):(cam!==null&&cam>=0?('✅ $'+tot+' — Cambio: $'+cam):('✅ '+m.nombre+' cobrada $'+tot));
-    toast(msg);
+    const base=metodoPago!=='efectivo'?('✅ $'+tot+' cobrado con '+(metodoPago==='tarjeta'?'tarjeta':'transferencia')):(cam!==null&&cam>=0?('✅ $'+tot+' — Cambio: $'+cam):('✅ '+m.nombre+' cobrada $'+tot));
+    toast(histATiempo?base:(base+' — guardando ticket, no cierres la app'));
     // Ticket se imprime al anotar el pedido, no al cobrar
   } catch(e){
     toast('❌ Error al cobrar: '+e.message);
@@ -1780,17 +1780,37 @@ const saveMenu=async()=>{
   try{await setDoc(doc(db,'menu_publico','datos'),menu);}catch(e){}
 };
 
-// Folio de ticket
+// Folio de ticket. Con límite de tiempo: si la señal está mala y no responde rápido, no
+// dejamos el cobro trabado esperando un número de turno — se usa uno de respaldo y seguimos.
 async function getSiguienteFolio(){
   const ref=doc(db,'config','folio');
   const hoy=new Date().toLocaleDateString('es-MX');
-  const d=await getDoc(ref);
-  let siguiente=1;
-  if(d.exists()&&d.data().fecha===hoy){
-    siguiente=(d.data().actual||0)+1;
+  try{
+    return await Promise.race([
+      (async()=>{
+        const d=await getDoc(ref);
+        let siguiente=1;
+        if(d.exists()&&d.data().fecha===hoy) siguiente=(d.data().actual||0)+1;
+        await setDoc(ref,{actual:siguiente,fecha:hoy});
+        return siguiente;
+      })(),
+      new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout de folio')),2500))
+    ]);
+  }catch(e){
+    return Math.floor(Date.now()/1000)%1000;
   }
-  await setDoc(ref,{actual:siguiente,fecha:hoy});
-  return siguiente;
+}
+
+// No bloquea el cobro esperando a que el historial confirme: si la venta ya se procesó pero
+// la señal está mala, seguimos de todas formas (nunca se pierde: Firestore la termina de
+// mandar sola en cuanto haya señal) en vez de dejar el botón de cobrar trabado en pantalla.
+async function guardarHistorialSinBloquear(td){
+  const p=addDoc(collection(db,'historial'),td);
+  p.catch(e=>console.warn('historial:',e));
+  return Promise.race([
+    p.then(()=>true),
+    new Promise(res=>setTimeout(()=>res(false),2500))
+  ]);
 }
 
 // Mezcla una lista guardada en la nube (config/mesas, config/inventario) sin pisar lo que
