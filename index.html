@@ -1818,6 +1818,10 @@ async function guardarHistorialSinBloquear(td){
 // contra la última copia conocida del servidor) se respeta lo más reciente del servidor
 // -incluyendo si alguien más lo borró o si alguien más agregó uno nuevo-; si YO sí lo cambié
 // (lo edité, lo agregué o lo borré), prevalece lo mío.
+// Comparación que no depende del orden de las llaves: Firebase devuelve los campos en orden
+// alfabético y el celular los guarda en el orden en que se tocaron; con JSON.stringify normal,
+// un pedido igual parecía "cambiado" para siempre y ese celular pisaba lo de los demás.
+const jsonOrdenado=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(key=>[key,x[key]])):x);
 function mergeListaLocal(freshLista,localLista,baseLista){
   const freshById=new Map((freshLista||[]).map(x=>[x.id,x]));
   const baseById=new Map((baseLista||[]).map(x=>[x.id,x]));
@@ -1826,7 +1830,7 @@ function mergeListaLocal(freshLista,localLista,baseLista){
   (localLista||[]).forEach(localM=>{
     const freshM=freshById.get(localM.id);
     const baseM=baseById.get(localM.id);
-    const cambioLocal=JSON.stringify(localM)!==JSON.stringify(baseM);
+    const cambioLocal=jsonOrdenado(localM)!==jsonOrdenado(baseM);
     if(cambioLocal) merged.push(localM);
     else if(freshM) merged.push(freshM);
     // si no lo toqué y ya no está en el servidor, alguien más lo borró: se respeta el borrado
