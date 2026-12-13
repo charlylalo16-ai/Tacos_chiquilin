@@ -1085,19 +1085,20 @@ function suscribir(){
   unsubs.push(onSnapshot(doc(db,'config','mesas'),s=>{
     if(s.exists()){
       const freshLista=s.data().lista||[];
-      // Fusionar con lo local en vez de pisarlo: si yo tengo un cambio sin guardar todavía
-      // (p.ej. un toque de hace 200ms que sigue en el debounce) y llega una actualización de
-      // otro celular, que no me lo borre antes de que le toque guardarse.
-      mesas=mesas?mergeListaLocal(freshLista,mesas,lastServerLista):freshLista;
-      lastServerLista=JSON.parse(JSON.stringify(freshLista));
+      // Combinar con lo local (lo que yo tenga sin guardar no se pierde) y actualizar las
+      // mismas mesas en memoria; si tengo una mesa abierta en pantalla, refrescarla.
+      const antes=mesaAct!=null&&mesas?jsonOrdenado(mesas.find(x=>x.id===mesaAct)||null):null;
+      mesas=mesas?aplicarRecibido(mesas,freshLista,lastServerLista,mergeMesa):freshLista;
+      lastServerLista=copiar(freshLista);
       renderMesas();
+      sincronizarMesaAbierta(antes);
     }
   },err=>{console.error('mesas error:',err.code,err.message);toast('❌ Error al cargar las mesas: '+err.message);}));
   unsubs.push(onSnapshot(doc(db,'config','inventario'),s=>{
     if(s.exists()){
       const freshLista=s.data().lista||[];
-      inv=inv?mergeListaLocal(freshLista,inv,lastServerInv):freshLista;
-      lastServerInv=JSON.parse(JSON.stringify(freshLista));
+      inv=inv?aplicarRecibido(inv,freshLista,lastServerInv,mergeCampos):freshLista;
+      lastServerInv=copiar(freshLista);
       const p=document.querySelector('.page.active');
       if(p?.id==='page-inventario') renderInvAccess();
     }
@@ -1191,10 +1192,48 @@ window.abrirMesa=mid=>{
   $('cobro-box').style.display='none';$('btn-confirmar').style.display='none';$('btn-fio').style.display='none';
   $('btn-cobrar').style.display='';$('billete').value='';$('cambio').textContent='$—';
   $('unir-box').style.display='none';$('parcial-box').style.display='none';
-  renderPedMod();a('ov-mesa');
+  renderPedMod(true);a('ov-mesa');
 };
 
-function renderPedMod(){
+const mesaActual=()=>mesas?.find(x=>x.id===mesaAct);
+// Después de cambiar el pedido de la mesa abierta: recalcular, copiar a la vista, re-dibujar
+// y guardar (el guardado junta varios toques seguidos en uno solo).
+function aplicarCambioMesa(){
+  const m=mesaActual();if(!m)return;
+  recalcularMesa(m);
+  pedTmp=copiar(m.pedido||{});platosTemp=copiar(m.platos||{});
+  redibujarMesaAbierta();
+  saveMesasDebounced();
+}
+// Re-dibuja la mesa abierta sin perder lo que el mesero está escribiendo en "Armar plato".
+function redibujarMesaAbierta(){
+  const vals={};document.querySelectorAll('#pm-tacos input').forEach(i=>{vals[i.id]=i.value;});
+  const act=document.activeElement,foco=act?.id,sel=act&&'selectionStart' in act?act.selectionStart:null;
+  renderPedMod(true);
+  Object.entries(vals).forEach(([id,v])=>{const i=$(id);if(i)i.value=v;});
+  if(foco&&vals[foco]!==undefined){const i=$(foco);if(i){i.focus();try{if(sel!=null)i.setSelectionRange(sel,sel);}catch(e){}}}
+  window.actualizarResumenPlato();
+}
+// Cuando llega un cambio de otro celular sobre la mesa que tengo abierta: mostrarlo.
+function sincronizarMesaAbierta(antes){
+  if(mesaAct==null||!$('ov-mesa')?.classList.contains('open'))return;
+  const m=mesaActual();
+  if(!m){c('ov-mesa');toast('⚠️ Esa mesa ya no existe');return;}
+  if(m.fusionadaCon){toast('🔗 Esta mesa se unió a otra cuenta');window.abrirMesa(m.fusionadaCon);return;}
+  if(jsonOrdenado(m)===antes)return;
+  const lineasAntes=jsonOrdenado(buildLineasCobrables().map(l=>[l.key,l.label,l.disponible]));
+  pedTmp=copiar(m.pedido||{});platosTemp=copiar(m.platos||{});
+  $('mesa-tit').textContent=tituloMesaConUnidas(m)+(m.abiertaPor?' — 👤 '+m.abiertaPor:'');
+  redibujarMesaAbierta();
+  if($('parcial-box').style.display!=='none'&&jsonOrdenado(buildLineasCobrables().map(l=>[l.key,l.label,l.disponible]))!==lineasAntes){
+    pagoParcialSel={};renderLineasParcial();toast('🔄 Otro mesero cambió el pedido: vuelve a elegir lo que se cobra');
+  }
+  if($('unir-box').style.display!=='none')renderListaUnir();
+}
+
+function renderPedMod(soloVisual){
+  // Sin soloVisual: el pedido cambió -> recalcular, guardar y re-dibujar (lo hace aplicarCambioMesa)
+  if(!soloVisual){aplicarCambioMesa();return;}
   // Tacos: con botón de plato
   const renderTacos=(arr,el)=>{
     // Platos ya agregados
@@ -1258,7 +1297,7 @@ function renderPedMod(){
   };
   const r=(arr,el)=>{$(el).innerHTML=(arr||[]).map(p=>`<div class="prow"><span class="pn">${p.nombre}</span><span class="pp">$${p.precio}</span><div class="qty-ctrl"><button class="qty-btn qty-minus" onclick="chQty('${p.id}',-1)">−</button><span class="qty-num" id="q-${p.id}">${pedTmp[p.id]||0}</span><button class="qty-btn qty-plus" onclick="chQty('${p.id}',1)">+</button></div></div>`).join('');};
   renderTacos(menu?.tacos,'pm-tacos');r(menu?.bebidas,'pm-bebidas');r(menu?.consome,'pm-consome');
-  updTot();
+  $('mesa-tot').textContent='$'+calcT(pedTmp);calcCambio();renderLineasParcial();
 }
 let platosTemp = {}; // {id: [{cant,maciza,mix?}, ...]}
 
@@ -1276,6 +1315,7 @@ window.actualizarResumenPlato=()=>{
 
 window.agregarPlatoMix=async()=>{
   if(!menu?.tacos)return;
+  const mesa=mesaActual();if(!mesa)return;
   const mix={};let totalCant=0,totalPrecio=0;
   let valido=false;
   for(const p of menu.tacos){
@@ -1284,40 +1324,32 @@ window.agregarPlatoMix=async()=>{
     if(n>0){
       if(m>n){toast('⚠️ La maciza no puede ser más que el total en '+p.nombre);return;}
       mix[p.id]={cant:n,maciza:m||0};
-      pedTmp[p.id]=(pedTmp[p.id]||0)+n;
       totalCant+=n;totalPrecio+=p.precio*n;
       valido=true;
     }
   }
   if(!valido){toast('⚠️ Agrega al menos un taco al plato');return;}
-  // Guardar como plato mixto en el primer id del mix
+  // Guardar como plato mixto en el primer id del mix (con id propio, ver "modelo del pedido")
   const primerIdMix=Object.keys(mix)[0];
-  if(!platosTemp[primerIdMix]) platosTemp[primerIdMix]=[];
   const notaPlato=document.getElementById('inp-nota-plato')?.value.trim()||'';
-  platosTemp[primerIdMix].push({cant:totalCant,maciza:0,mix,nota:notaPlato});
+  asegurarModelo(mesa);
+  (mesa.platos[primerIdMix]=mesa.platos[primerIdMix]||[]).push({cant:totalCant,maciza:0,mix,nota:notaPlato,_addId:nuevoIdPlato()});
   const inpNota=document.getElementById('inp-nota-plato');if(inpNota)inpNota.value='';
   // Limpiar inputs
   menu.tacos.forEach(p=>{
     const inp=document.getElementById('mix-'+p.id);if(inp)inp.value='';
     const inpM=document.getElementById('mza-'+p.id);if(inpM)inpM.value='';
   });
-  renderPedMod(); // ya guarda (updTot al final) — no duplicar el guardado aquí
+  aplicarCambioMesa();
   toast('✅ Plato agregado: $'+totalPrecio);
 };
 
 window.quitarPlatoGlobal=async(id,idx)=>{
-  if(!platosTemp[id])return;
-  const plato=platosTemp[id][idx];
-  // Restar del pedido
-  if(plato.mix){
-    Object.entries(plato.mix).forEach(([mid,mc])=>{pedTmp[mid]=Math.max(0,(pedTmp[mid]||0)-mc.cant);});
-  } else {
-    const cant=typeof plato==='object'?plato.cant:plato;
-    pedTmp[id]=Math.max(0,(pedTmp[id]||0)-cant);
-  }
-  platosTemp[id].splice(idx,1);
-  if(platosTemp[id].length===0) delete platosTemp[id];
-  renderPedMod(); // ya guarda (updTot al final) — no duplicar el guardado aquí
+  const mesa=mesaActual();const plato=platosTemp[id]?.[idx];
+  if(!mesa||!plato)return;
+  asegurarModelo(mesa);
+  if(!quitarEntradaPlato(mesa,id,plato)){redibujarMesaAbierta();toast('🔄 Ese plato ya no estaba');return;}
+  aplicarCambioMesa();
 };
 
 // quitarPlato reemplazado por quitarPlatoGlobal
@@ -1367,23 +1399,19 @@ async function enviarTicketPedido(){
   }
 }
 
-window.chQty=(id,d)=>{pedTmp[id]=(pedTmp[id]||0)+d;if(pedTmp[id]<0)pedTmp[id]=0;const e=$('q-'+id);if(e)e.textContent=pedTmp[id];updTot();};
-function updTot(){
-  const t=calcT(pedTmp);$('mesa-tot').textContent='$'+t;
-  const m=mesas?.find(x=>x.id===mesaAct);
-  if(m){
-    m.pedido=JSON.parse(JSON.stringify(pedTmp));
-    m.platos=JSON.parse(JSON.stringify(platosTemp));
-    m.abierta=Object.values(pedTmp).some(v=>v>0);
-    if(m.abierta&&!m.abiertaPor){ m.abiertaPor=S?.nombre||''; m.abiertaEn=Date.now(); }
-    saveMesasDebounced();
-  }
-  calcCambio();
-  renderLineasParcial();
-}
+// +/− de bebidas y consomé: cada celular ajusta SU propia cuenta (ver "modelo del pedido").
+window.chQty=(id,d)=>{
+  const m=mesaActual();if(!m)return;
+  asegurarModelo(m);
+  const bruto=(partesTacos(m.platos)[id]||0)+Object.values(m.sueltos).reduce((s,x)=>s+(+(x||{})[id]||0),0);
+  const actual=Math.max(0,bruto),meta=Math.max(0,actual+d);
+  if(meta===actual)return;
+  sumarSuelto(m,id,meta-bruto);
+  aplicarCambioMesa();
+};
 window.actualizaCliente=()=>{
   const m=mesas?.find(x=>x.id===mesaAct);
-  if(m&&m.tipo==='llevar'){m.cliente=$('cl-nom').value.trim();m.telefono=$('cl-tel').value.trim();m.direccion=$('cl-dir').value.trim();renderMesas();}
+  if(m&&m.tipo==='llevar'){m.cliente=$('cl-nom').value.trim();m.telefono=$('cl-tel').value.trim();m.direccion=$('cl-dir').value.trim();renderMesas();saveMesasDebounced();}
 };
 window.actualizaNotaGeneral=()=>{
   const m=mesas?.find(x=>x.id===mesaAct);
@@ -1446,70 +1474,60 @@ function renderListaUnir(){
 }
 
 window.unirMesa=async(guestId)=>{
-  const m=mesas?.find(x=>x.id===mesaAct);const g=mesas?.find(x=>x.id===guestId);
+  const m=mesaActual();const g=mesas?.find(x=>x.id===guestId);
   if(!m||!g)return;
-  // Guardar de dónde vino cada producto para poder desvincular después
-  const idsEnPlatosGuest=new Set();
-  Object.entries(g.platos||{}).forEach(([,lista])=>{(lista||[]).forEach(pl=>{Object.keys(pl.mix||{}).forEach(mid=>idsEnPlatosGuest.add(mid));});});
-  const flatSnap={};
-  Object.entries(g.pedido||{}).forEach(([id,c])=>{if(!idsEnPlatosGuest.has(id)&&c>0)flatSnap[id]=c;});
+  asegurarModelo(m);asegurarModelo(g);
+  // Lo suelto (bebidas/consomé) de la otra mesa, para poder separarla después
+  const tG=partesTacos(g.platos),flatSnap={};
+  Object.entries(g.pedido||{}).forEach(([id,c])=>{const f=(+c||0)-(tG[id]||0);if(f>0)flatSnap[id]=f;});
   m.fusionFlat=m.fusionFlat||{};m.fusionFlat[guestId]=flatSnap;
   m.fusionInfo=m.fusionInfo||{};m.fusionInfo[guestId]={cliente:g.cliente||'',telefono:g.telefono||'',direccion:g.direccion||''};
-
-  Object.entries(g.pedido||{}).forEach(([id,c])=>{pedTmp[id]=(pedTmp[id]||0)+c;});
-  Object.entries(g.platos||{}).forEach(([id,lista])=>{
-    const marcados=(lista||[]).map(pl=>({...pl,_fusionDe:guestId}));
-    platosTemp[id]=(platosTemp[id]||[]).concat(marcados);
+  // Pasar sus platos (marcados de dónde vinieron) y sus sueltos a esta cuenta
+  Object.entries(g.platos||{}).forEach(([pid,lista])=>{
+    (m.platos[pid]=m.platos[pid]||[]).push(...(lista||[]).map(pl=>({...(typeof pl==='object'?pl:{cant:+pl||0,maciza:0}),_fusionDe:guestId,_addId:nuevoIdPlato()})));
   });
-  g.pedido={};g.platos={};g.abierta=false;g.cliente='';g.telefono='';g.direccion='';g.abiertaPor='';g.ticketCajaId=null;g.abiertaEn=null;
+  Object.entries(flatSnap).forEach(([id,c])=>{sumarSuelto(m,id,c);sumarSuelto(g,id,-c);});
+  g.platos={};
+  recalcularMesa(g);
+  g.cliente='';g.telefono='';g.direccion='';g.abiertaPor='';g.ticketCajaId=null;g.abiertaEn=null;
   g.fusionadaCon=mesaAct;
   m.unidas=[...(m.unidas||[]),guestId];
-  m.pedido=JSON.parse(JSON.stringify(pedTmp));m.platos=JSON.parse(JSON.stringify(platosTemp));
-  m.abierta=true;
   if(!m.abiertaEn) m.abiertaEn=Date.now();
-  try{ await saveMesas(); }catch(e){ toast('❌ Error al guardar: '+e.message); return; }
+  aplicarCambioMesa();
+  await saveMesas();
   toast('🔗 '+g.nombre+' unida a '+m.nombre);
   $('mesa-tit').textContent=tituloMesaConUnidas(m);
-  renderPedMod();renderListaUnir();
+  renderListaUnir();
 };
 
 window.desvincularMesa=async(guestId)=>{
-  const m=mesas?.find(x=>x.id===mesaAct);const g=mesas?.find(x=>x.id===guestId);
+  const m=mesaActual();const g=mesas?.find(x=>x.id===guestId);
   if(!m||!g)return;
   if(!confirm('¿Separar '+g.nombre+' de esta cuenta? Sus productos regresan a su propia mesa.'))return;
-  const gPedido={},gPlatos={};
-  // Recuperar los platos (tacos) marcados como de esta mesa
-  Object.entries(platosTemp).forEach(([id,lista])=>{
-    const propias=lista.filter(pl=>pl._fusionDe===guestId);
+  asegurarModelo(m);asegurarModelo(g);
+  // Regresar los platos marcados como de esa mesa
+  Object.entries(m.platos).forEach(([pid,lista])=>{
+    const propias=(lista||[]).filter(pl=>pl&&pl._fusionDe===guestId);
     if(!propias.length)return;
-    platosTemp[id]=lista.filter(pl=>pl._fusionDe!==guestId);
-    if(platosTemp[id].length===0)delete platosTemp[id];
-    gPlatos[id]=propias.map(({_fusionDe,...resto})=>resto);
-    propias.forEach(pl=>Object.entries(pl.mix||{}).forEach(([mid,mc])=>{
-      pedTmp[mid]=Math.max(0,(pedTmp[mid]||0)-mc.cant);
-      gPedido[mid]=(gPedido[mid]||0)+mc.cant;
-    }));
+    m.platos[pid]=lista.filter(pl=>!(pl&&pl._fusionDe===guestId));
+    if(!m.platos[pid].length)delete m.platos[pid];
+    (g.platos[pid]=g.platos[pid]||[]).push(...propias.map(({_fusionDe,...resto})=>resto));
   });
-  // Recuperar lo plano (bebidas/consomé) que se guardó al momento de unir
-  const flat=m.fusionFlat?.[guestId]||{};
-  Object.entries(flat).forEach(([id,c])=>{
-    pedTmp[id]=Math.max(0,(pedTmp[id]||0)-c);
-    gPedido[id]=(gPedido[id]||0)+c;
-  });
+  // Regresar lo suelto (bebidas/consomé) que se pasó al unir
+  Object.entries(m.fusionFlat?.[guestId]||{}).forEach(([id,c])=>{sumarSuelto(m,id,-c);sumarSuelto(g,id,c);});
   const info=m.fusionInfo?.[guestId]||{};
-  g.pedido=gPedido;g.platos=gPlatos;
   g.cliente=info.cliente||'';g.telefono=info.telefono||'';g.direccion=info.direccion||'';
-  g.abierta=Object.values(gPedido).some(v=>v>0);
-  g.abiertaEn=g.abierta?Date.now():null;
   g.fusionadaCon=null;
+  recalcularMesa(g);
+  g.abiertaEn=g.abierta?Date.now():null;
   m.unidas=(m.unidas||[]).filter(id=>id!==guestId);
   if(m.fusionFlat)delete m.fusionFlat[guestId];
   if(m.fusionInfo)delete m.fusionInfo[guestId];
-  m.pedido=JSON.parse(JSON.stringify(pedTmp));m.platos=JSON.parse(JSON.stringify(platosTemp));
-  try{ await saveMesas(); }catch(e){ toast('❌ Error al guardar: '+e.message); return; }
+  aplicarCambioMesa();
+  await saveMesas();
   toast('↩️ '+g.nombre+' separada de nuevo');
   $('mesa-tit').textContent=tituloMesaConUnidas(m);
-  renderPedMod();renderListaUnir();
+  renderListaUnir();
 };
 
 function buildLineasCobrables(){
@@ -1635,6 +1653,11 @@ window.confirmarCobroParcial=async()=>{
         pedidoParcial[l.id]=(pedidoParcial[l.id]||0)+n;
       }
     });
+    // Qué se va a quitar de la mesa, identificado por el plato mismo (no por su posición,
+    // que puede cambiar si otro mesero anota mientras se cobra)
+    const idMesa=mesaAct;
+    const aQuitar=seleccionadas.map(l=>l.tipo==='flat'?{tipo:'flat',id:l.id,n:pagoParcialSel[l.key]}
+      :{tipo:l.tipo,pid:l.primerId,mid:l.mid,n:pagoParcialSel[l.key],entrada:copiar(platosTemp[l.primerId][l.idx])});
 
     const folio=await getSiguienteFolio();
     if(inv){
@@ -1652,44 +1675,43 @@ window.confirmarCobroParcial=async()=>{
       cobradoPor:S?.nombre||'',impreso:false,dividido:true,ts:serverTimestamp()};
     const histATiempo=await guardarHistorialSinBloquear(td);
 
-    // Descontar lo cobrado de la mesa (no vaciar todo)
-    seleccionadas.forEach(l=>{
-      const n=pagoParcialSel[l.key];
-      if(l.tipo==='combo'){
-        const entry=platosTemp[l.primerId][l.idx];
-        Object.entries(entry.mix).forEach(([mid,mc])=>{pedTmp[mid]=Math.max(0,(pedTmp[mid]||0)-mc.cant);});
-        platosTemp[l.primerId].splice(l.idx,1);
-      } else if(l.tipo==='simple'){
-        const entry=platosTemp[l.primerId][l.idx];
-        entry.mix[l.mid].cant-=n; entry.mix[l.mid].maciza=Math.min(entry.mix[l.mid].maciza||0,entry.mix[l.mid].cant);
-        entry.cant=entry.mix[l.mid].cant;
-        pedTmp[l.mid]=Math.max(0,(pedTmp[l.mid]||0)-n);
-        if(entry.mix[l.mid].cant<=0) platosTemp[l.primerId].splice(l.idx,1);
-      } else {
-        pedTmp[l.id]=Math.max(0,(pedTmp[l.id]||0)-n);
+    // Descontar de la mesa SOLO lo cobrado (no vaciar todo)
+    const mm=mesas.find(x=>x.id===idMesa)||m;
+    asegurarModelo(mm);
+    aQuitar.forEach(q=>{
+      if(q.tipo==='flat'){sumarSuelto(mm,q.id,-q.n);return;}
+      const lista=mm.platos[q.pid]||[];const i=lista.findIndex(x=>igual(x,q.entrada));
+      if(i<0)return;                                   // alguien más ya lo quitó
+      if(q.tipo==='combo'||(lista[i].mix?.[q.mid]?.cant||0)-q.n<=0)lista.splice(i,1);
+      else{
+        const e=copiar(lista[i]);
+        e.mix[q.mid].cant-=q.n;e.mix[q.mid].maciza=Math.min(e.mix[q.mid].maciza||0,e.mix[q.mid].cant);
+        e.cant=e.mix[q.mid].cant;if(!e._addId)e._addId=nuevoIdPlato();
+        lista[i]=e;
       }
-      if(platosTemp[l.primerId||l.id]?.length===0) delete platosTemp[l.primerId||l.id];
+      if(!lista.length)delete mm.platos[q.pid];
     });
-    m.pedido=JSON.parse(JSON.stringify(pedTmp));
-    m.platos=JSON.parse(JSON.stringify(platosTemp));
-
-    const quedaTotal=calcT(m.pedido);
+    recalcularMesa(mm);
+    const quedaTotal=calcT(mm.pedido);
     if(quedaTotal===0){
-      liberarMesasUnidas(m,mesas);
-      m.abierta=false;m.cliente='';m.telefono='';m.direccion='';m.abiertaPor='';m.ticketCajaId=null;m.notaGeneral='';m.abiertaEn=null;
-      pedTmp={};platosTemp={};
+      liberarMesasUnidas(mm,mesas);
+      mm.cliente='';mm.telefono='';mm.direccion='';mm.abiertaPor='';mm.ticketCajaId=null;mm.notaGeneral='';mm.abiertaEn=null;
     }
+    const sigoEnLaMesa=mesaAct===idMesa;
+    if(sigoEnLaMesa){pedTmp=copiar(mm.pedido);platosTemp=copiar(mm.platos);}
     await saveMesas();
 
-    ticketDatosActuales={folio,nombre:m.nombre,cliente:m.cliente||'',telefono:m.telefono||'',direccion:m.direccion||'',notaGeneral:m.notaGeneral||'',
+    ticketDatosActuales={folio,nombre:mm.nombre,cliente:td.cliente,telefono:td.telefono,direccion:td.direccion,notaGeneral:td.notaGeneral,
       pedido:pedidoParcial,platos:platosParcial,total:tot,billete:bil||null,cambio:cam,metodoPago:metodoPagoParcial,hora:td.hora,fecha:td.fecha,cobradoPor:S?.nombre||''};
     if(confirm('¿Imprimir ticket de $'+tot+'?')){
       const ok=await enviarAImpresora(buildEscPos(ticketDatosActuales));
       if(ok) toast('🖨️ Imprimiendo...');
     }
 
-    if(quedaTotal===0){c('ov-mesa');}
-    else{renderPedMod();pagoParcialSel={};renderLineasParcial();$('parcial-billete').value='';$('parcial-cambio').textContent='$—';}
+    if(sigoEnLaMesa){
+      if(quedaTotal===0){c('ov-mesa');}
+      else{pagoParcialSel={};redibujarMesaAbierta();$('parcial-billete').value='';$('parcial-cambio').textContent='$—';}
+    }
     toast('✅ Cobrado $'+tot+(quedaTotal>0?' — Falta $'+quedaTotal:'')+(histATiempo?'':' — guardando ticket, no cierres la app'));
   }catch(e){
     toast('❌ Error al cobrar: '+e.message);
@@ -1715,25 +1737,22 @@ window.calcCambio=()=>{
   else if(cam<0){el.textContent='Faltan $'+Math.abs(cam);el.style.color='#ff8a80';}
   else{el.textContent='$'+cam;el.style.color='var(--amarillo)';}
 };
+// Botón "💳 Cobrar" de la pantalla principal: abre la mesa completa (con SUS platos) y el cobro.
 window.cobrarDirec=mid=>{
-  mesaAct=mid;const m=mesas?.find(x=>x.id===mid);
+  const m=mesas?.find(x=>x.id===mid);
   if(!m||calcT(m.pedido)===0){toast('⚠️ Sin pedido');return;}
-  pedTmp=JSON.parse(JSON.stringify(m.pedido));
-  const lv=m.tipo==='llevar';
-  $('mesa-tit').textContent=(lv?'🛍️':'🍽️')+' '+m.nombre;
-  const cl=$('campo-llevar');cl.style.display=lv?'flex':'none';
-  if(lv){$('cl-nom').value=m.abierta?(m.cliente||''):'';$('cl-tel').value=m.abierta?(m.telefono||''):'';$('cl-dir').value=m.abierta?(m.direccion||''):'';}  
-  renderPedMod();
-  $('cobro-box').style.display='';$('btn-confirmar').style.display='';$('btn-fio').style.display='';$('btn-cobrar').textContent='✏️ Editar';
-  $('billete').value='';$('cambio').textContent='$—';
-  a('ov-mesa');
+  window.abrirMesa(mid);
+  window.toggleCobro();
 };
 let cobrando=false; // Bandera para evitar doble cobro
 window.confirmarCobro=async()=>{
   // Bloquear si ya está procesando
   if(cobrando){toast('⏳ Procesando, espera...');return;}
-  const m=mesas?.find(x=>x.id===mesaAct);if(!m)return;
-  const tot=calcT(m.pedido);if(tot===0){toast('⚠️ Sin pedido');return;}
+  const idMesa=mesaAct;const m=mesas?.find(x=>x.id===idMesa);if(!m)return;
+  // Lo que se cobra es lo que se ve en este momento (si otro mesero agrega algo mientras, se
+  // queda en la mesa para cobrarse después)
+  const pedCobro=copiar(m.pedido||{}),platCobro=copiar(m.platos||{});
+  const tot=calcT(pedCobro);if(tot===0){toast('⚠️ Sin pedido');return;}
 
   // Bloquear botón visualmente
   cobrando=true;
@@ -1747,21 +1766,32 @@ window.confirmarCobro=async()=>{
     const bil=metodoPago==='efectivo'?(parseFloat($('billete').value)||0):tot;
     const cam=metodoPago==='efectivo'?(bil>0?bil-tot:null):null;
     const folio=await getSiguienteFolio();
-    if(inv){Object.entries(m.pedido).forEach(([id,c])=>{const p=findP(id);if(p?.inv){const it=inv.find(x=>x.id===p.inv);if(it)it.stock=Math.max(0,it.stock-c);}});await saveInv();}
+    if(inv){Object.entries(pedCobro).forEach(([id,c])=>{const p=findP(id);if(p?.inv){const it=inv.find(x=>x.id===p.inv);if(it)it.stock=Math.max(0,it.stock-c);}});await saveInv();}
     const now=new Date();
     const detalle={};
-    Object.entries(m.pedido).filter(([,c])=>c>0).forEach(([id,c])=>{
+    Object.entries(pedCobro).filter(([,c])=>c>0).forEach(([id,c])=>{
       const p=findP(id);
       if(p) detalle[id]={cant:c,precio:p.precio,nombre:p.nombre,subtotal:p.precio*c};
     });
-    const td={folio,mesa:m.nombre,tipo:m.tipo||'mesa',cliente:m.cliente||'',telefono:m.telefono||'',direccion:m.direccion||'',notaGeneral:m.notaGeneral||'',pedido:JSON.parse(JSON.stringify(m.pedido)),detalle,platos:JSON.parse(JSON.stringify(platosTemp)),total:tot,billete:metodoPago==='efectivo'?(bil||null):null,cambio:cam,metodoPago,hora:now.toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'}),fecha:now.toLocaleDateString('es-MX'),cobradoPor:S?.nombre||'',impreso:false,ts:serverTimestamp()};
+    const td={folio,mesa:m.nombre,tipo:m.tipo||'mesa',cliente:m.cliente||'',telefono:m.telefono||'',direccion:m.direccion||'',notaGeneral:m.notaGeneral||'',pedido:pedCobro,detalle,platos:platCobro,total:tot,billete:metodoPago==='efectivo'?(bil||null):null,cambio:cam,metodoPago,hora:now.toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'}),fecha:now.toLocaleDateString('es-MX'),cobradoPor:S?.nombre||'',impreso:false,ts:serverTimestamp()};
     const histATiempo=await guardarHistorialSinBloquear(td);
-    liberarMesasUnidas(m,mesas);
-    m.pedido={};m.platos={};m.abierta=false;m.cliente='';m.telefono='';m.direccion='';m.abiertaPor='';m.ticketCajaId=null;m.notaGeneral='';m.abiertaEn=null;pedTmp={};platosTemp={};
+    const mm=mesas.find(x=>x.id===idMesa)||m;
+    const quedoAlgo=quitarCobrado(mm,pedCobro,platCobro);
+    if(!quedoAlgo){
+      liberarMesasUnidas(mm,mesas);
+      mm.cliente='';mm.telefono='';mm.direccion='';mm.abiertaPor='';mm.ticketCajaId=null;mm.notaGeneral='';mm.abiertaEn=null;
+    }
+    const sigoEnLaMesa=mesaAct===idMesa;
+    if(sigoEnLaMesa){pedTmp=copiar(mm.pedido);platosTemp=copiar(mm.platos);}
     await saveMesas();
-    c('ov-mesa');
     const base=metodoPago!=='efectivo'?('✅ $'+tot+' cobrado con '+(metodoPago==='tarjeta'?'tarjeta':'transferencia')):(cam!==null&&cam>=0?('✅ $'+tot+' — Cambio: $'+cam):('✅ '+m.nombre+' cobrada $'+tot));
-    toast(histATiempo?base:(base+' — guardando ticket, no cierres la app'));
+    if(quedoAlgo){
+      if(sigoEnLaMesa){$('cobro-box').style.display='none';$('btn-confirmar').style.display='none';$('btn-fio').style.display='none';$('btn-cobrar').textContent='💳 Cobrar';redibujarMesaAbierta();}
+      toast(base+' — ⚠️ Quedaron $'+calcT(mm.pedido)+' que se anotaron mientras cobrabas');
+    } else {
+      if(sigoEnLaMesa)c('ov-mesa');
+      toast(histATiempo?base:(base+' — guardando ticket, no cierres la app'));
+    }
     // Ticket se imprime al anotar el pedido, no al cobrar
   } catch(e){
     toast('❌ Error al cobrar: '+e.message);
@@ -1813,56 +1843,196 @@ async function guardarHistorialSinBloquear(td){
   ]);
 }
 
-// Mezcla una lista guardada en la nube (config/mesas, config/inventario) sin pisar lo que
-// otro dispositivo haya cambiado al mismo tiempo: por cada id, si YO no lo toqué (comparado
-// contra la última copia conocida del servidor) se respeta lo más reciente del servidor
-// -incluyendo si alguien más lo borró o si alguien más agregó uno nuevo-; si YO sí lo cambié
-// (lo edité, lo agregué o lo borré), prevalece lo mío.
-// Comparación que no depende del orden de las llaves: Firebase devuelve los campos en orden
-// alfabético y el celular los guarda en el orden en que se tocaron; con JSON.stringify normal,
-// un pedido igual parecía "cambiado" para siempre y ese celular pisaba lo de los demás.
+// ════════════════════════════════════════════
+//  SINCRONIZACIÓN ENTRE CELULARES
+// ════════════════════════════════════════════
+// Comparación que no depende del orden de las llaves (Firebase las devuelve en orden
+// alfabético y el celular las deja en el orden en que se tocaron).
 const jsonOrdenado=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(key=>[key,x[key]])):x);
-function mergeListaLocal(freshLista,localLista,baseLista){
+const igual=(a,b)=>jsonOrdenado(a)===jsonOrdenado(b);
+const esObj=v=>v&&typeof v==='object'&&!Array.isArray(v);
+const copiar=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
+
+// Modelo del pedido de una mesa, para que varios celulares anoten en la MISMA mesa sin
+// borrarse ni duplicarse:
+//  • Tacos: cada plato armado es una entrada con su propio id (_addId) en m.platos.
+//  • Bebidas/consomé ("sueltos"): cada celular lleva SU cuenta en m.sueltos[idCelular].
+//  • m.pedido (lo que se cobra y lo que leen caja y cocina) se calcula de esas dos cosas.
+// Cada celular solo cambia lo suyo, así que al combinar no se pisa ni se cuenta doble.
+const DISP_ID=(()=>{const n='d'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);try{let v=localStorage.getItem('chq_disp');if(!v){v=n;localStorage.setItem('chq_disp',v);}return v;}catch(e){return n;}})();
+const nuevoIdPlato=()=>'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const limpiarPedido=p=>Object.fromEntries(Object.entries(p||{}).filter(([,v])=>+v>0).map(([k,v])=>[k,+v]));
+function partesTacos(platos){
+  const r={};
+  Object.entries(platos||{}).forEach(([pid,lista])=>(lista||[]).forEach(e=>{
+    if(e&&typeof e==='object'&&e.mix)Object.entries(e.mix).forEach(([t,mc])=>{r[t]=(r[t]||0)+(+mc?.cant||0);});
+    else r[pid]=(r[pid]||0)+(+(typeof e==='object'?e?.cant:e)||0);
+  }));
+  return r;
+}
+function pedidoDerivado(platos,sueltos){
+  const r=partesTacos(platos);
+  Object.values(sueltos||{}).forEach(s=>Object.entries(s||{}).forEach(([k,v])=>{r[k]=(r[k]||0)+(+v||0);}));
+  const out={};Object.keys(r).sort().forEach(k=>{if(r[k]>0)out[k]=r[k];});
+  return out;
+}
+// Los sueltos de una mesa; si viene de antes de este cambio (o la escribió un celular sin
+// actualizar), lo que no sale de los platos queda guardado como "_previo".
+function sueltosDe(m){
+  if(!m)return {};
+  if(esObj(m.sueltos)&&igual(pedidoDerivado(m.platos,m.sueltos),limpiarPedido(m.pedido)))return m.sueltos;
+  const t=partesTacos(m.platos),prev={};
+  new Set([...Object.keys(m.pedido||{}),...Object.keys(t)]).forEach(k=>{const d=(+(m.pedido||{})[k]||0)-(t[k]||0);if(d)prev[k]=d;});
+  return Object.keys(prev).length?{_previo:prev}:{};
+}
+// Antes de cambiar el pedido de una mesa: dejarla en el modelo nuevo.
+function asegurarModelo(m){m.platos=m.platos||{};m.sueltos=copiar(sueltosDe(m));}
+function recalcularMesa(m){
+  if(!esObj(m.sueltos))asegurarModelo(m);
+  m.pedido=pedidoDerivado(m.platos,m.sueltos);
+  m.abierta=Object.keys(m.pedido).length>0;
+  if(m.abierta&&!m.abiertaPor){m.abiertaPor=S?.nombre||'';m.abiertaEn=Date.now();}
+}
+function sumarSuelto(m,id,n){
+  const mio=m.sueltos[DISP_ID]=m.sueltos[DISP_ID]||{};
+  mio[id]=(+mio[id]||0)+n;if(!mio[id])delete mio[id];
+}
+function quitarEntradaPlato(m,pid,e){
+  const lista=m.platos?.[pid]||[];const i=lista.findIndex(x=>igual(x,e));
+  if(i<0)return false;
+  lista.splice(i,1);if(!lista.length)delete m.platos[pid];
+  return true;
+}
+// Quita de la mesa EXACTAMENTE lo que se cobró (si otro mesero agregó algo mientras se
+// cobraba, eso se queda en la mesa). Devuelve true si la mesa quedó con algo.
+function quitarCobrado(m,pedido,platos){
+  asegurarModelo(m);
+  Object.entries(platos||{}).forEach(([pid,lista])=>(lista||[]).forEach(e=>quitarEntradaPlato(m,pid,e)));
+  const t=partesTacos(platos);
+  Object.entries(pedido||{}).forEach(([k,v])=>{const f=(+v||0)-(t[k]||0);if(f>0)sumarSuelto(m,k,-f);});
+  recalcularMesa(m);
+  return m.abierta;
+}
+
+// Combinar por campo: si YO cambié un campo (comparado con la última copia del servidor que
+// vi) gana lo mío; si no, gana lo del servidor.
+function mergeCampos(fresh,local,base){
+  const out={};
+  new Set([...Object.keys(fresh||{}),...Object.keys(local||{}),...Object.keys(base||{})]).forEach(k=>{
+    const v=igual(local?.[k],base?.[k])?fresh?.[k]:local?.[k];
+    if(v!==undefined)out[k]=copiar(v);
+  });
+  return out;
+}
+function entradasPlatos(platos){
+  const out=[],vistos={};
+  Object.entries(platos||{}).forEach(([pid,lista])=>(lista||[]).forEach(e=>{
+    let clave;
+    if(e&&typeof e==='object'&&e._addId)clave='#'+e._addId;
+    else{const b=pid+'|'+jsonOrdenado(e);vistos[b]=(vistos[b]||0)+1;clave=b+'|'+vistos[b];}
+    out.push({pid,clave,e});
+  }));
+  return out;
+}
+// Platos: se combinan entrada por entrada (lo que yo agregué, quité o cambié + lo de los demás).
+function mergePlatos(fresh,local,base){
+  const F=entradasPlatos(fresh),L=entradasPlatos(local),B=entradasPlatos(base);
+  const mF=new Map(F.map(x=>[x.clave,x])),mL=new Map(L.map(x=>[x.clave,x])),mB=new Map(B.map(x=>[x.clave,x]));
+  const res=[];
+  F.forEach(x=>{
+    const b=mB.get(x.clave),l=mL.get(x.clave);
+    if(b&&!l)return;                                // lo quité yo
+    if(b&&l&&!igual(l.e,b.e)){res.push(l);return;}  // lo cambié yo
+    res.push(x);
+  });
+  L.forEach(x=>{
+    if(mF.has(x.clave))return;
+    const b=mB.get(x.clave);
+    if(!b||!igual(x.e,b.e))res.push(x);             // lo agregué yo (o lo cambié y otro lo quitó)
+  });
+  const out={};res.forEach(x=>{(out[x.pid]=out[x.pid]||[]).push(copiar(x.e));});
+  return out;
+}
+function mergeMesa(fresh,local,base){
+  const out=mergeCampos(fresh,local,base);
+  out.platos=mergePlatos(fresh?.platos,local?.platos,base?.platos);
+  out.sueltos=mergeCampos(sueltosDe(fresh),sueltosDe(local),sueltosDe(base));
+  out.pedido=pedidoDerivado(out.platos,out.sueltos);
+  out.abierta=Object.keys(out.pedido).length>0;
+  return out;
+}
+// Mezcla una lista (mesas o inventario): lo que no toqué se toma del servidor, lo que sí
+// toqué se combina campo por campo con lo del servidor.
+function mergeListaLocal(freshLista,localLista,baseLista,mergeItem=mergeCampos){
   const freshById=new Map((freshLista||[]).map(x=>[x.id,x]));
   const baseById=new Map((baseLista||[]).map(x=>[x.id,x]));
   const localIds=new Set((localLista||[]).map(x=>x.id));
   const merged=[];
   (localLista||[]).forEach(localM=>{
-    const freshM=freshById.get(localM.id);
-    const baseM=baseById.get(localM.id);
-    const cambioLocal=jsonOrdenado(localM)!==jsonOrdenado(baseM);
-    if(cambioLocal) merged.push(localM);
-    else if(freshM) merged.push(freshM);
-    // si no lo toqué y ya no está en el servidor, alguien más lo borró: se respeta el borrado
+    const freshM=freshById.get(localM.id),baseM=baseById.get(localM.id);
+    if(baseM&&igual(localM,baseM)){if(freshM)merged.push(freshM);return;} // no lo toqué (si lo borraron, se respeta)
+    if(!freshM){merged.push(localM);return;}                              // nuevo mío
+    merged.push(mergeItem(freshM,localM,baseM));
   });
-  (freshLista||[]).forEach(freshM=>{
-    if(!localIds.has(freshM.id)&&!baseById.has(freshM.id)) merged.push(freshM); // nuevo de otro dispositivo
-  });
+  (freshLista||[]).forEach(freshM=>{if(!localIds.has(freshM.id)&&!baseById.has(freshM.id))merged.push(freshM);});
   return merged;
 }
-// Guarda fusionando contra el servidor (ver mergeListaLocal). Si la conexión está mala y la
-// transacción tarda demasiado o no puede completarse, no nos quedamos esperando: se fusiona
-// contra la copia más reciente del servidor que tengamos EN MEMORIA (el listener en tiempo
-// real sigue llegando aunque la escritura esté fallando) y se manda con un guardado simple,
-// para no perder el pedido, no dejar a nadie trabado cobrando, y sin volver a pisar a ciegas
-// lo que otro dispositivo haya guardado mientras tanto.
-async function guardarListaFusionada(ref,localLista,baseLista,ultimaConocidaServidor){
-  try{
-    await Promise.race([
-      runTransaction(db,async tx=>{
-        const snap=await tx.get(ref);
-        const freshLista=snap.exists()?(snap.data().lista||[]):[];
-        tx.set(ref,{lista:mergeListaLocal(freshLista,localLista,baseLista)});
-      }),
-      new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout de guardado')),2500))
-    ]);
-  }catch(e){
-    const mejorFresca=ultimaConocidaServidor||baseLista;
-    await setDoc(ref,{lista:mergeListaLocal(mejorFresca,localLista,baseLista)});
-  }
+// Al recibir del servidor: se actualizan los MISMOS objetos que ya tiene la app (no se
+// reemplazan), así una mesa que se está cobrando sigue siendo la mesa real y no una copia
+// vieja que ya no se guarda.
+function aplicarRecibido(lista,freshLista,baseLista,mergeItem){
+  const porId=new Map((lista||[]).map(x=>[x.id,x]));
+  return mergeListaLocal(freshLista,lista,baseLista,mergeItem).map(item=>{
+    const loc=porId.get(item.id);
+    if(!loc||loc===item)return item;
+    const c=copiar(item);
+    Object.keys(loc).forEach(k=>{if(!(k in c))delete loc[k];});
+    Object.assign(loc,c);
+    return loc;
+  });
 }
-const saveMesas=async()=>guardarListaFusionada(doc(db,'config','mesas'),mesas,lastServerLista);
-const saveInv=async()=>guardarListaFusionada(doc(db,'config','inventario'),inv,lastServerInv);
+// Guardado en segundo plano: escribe con transacción (combinando con lo que ya hay en el
+// servidor) y, si no hay señal, lo reintenta solo hasta lograrlo. Nunca sobrescribe a
+// ciegas. Quien lo llama espera máximo 2.5s para no trabar la pantalla.
+function hayCambiosLocales(local,base){
+  if(!local)return false;
+  if(local.length!==(base||[]).length)return true;
+  const b=new Map((base||[]).map(x=>[x.id,x]));
+  return local.some(x=>!b.has(x.id)||!igual(x,b.get(x.id)));
+}
+function crearGuardador(nombreDoc,getLocal,getBase,mergeItem){
+  let pendiente=false,ciclo=null,fallos=0,avisado=false;
+  async function correr(){
+    await null;   // nunca terminar de inmediato: así "ciclo" queda asignado antes de liberarse
+    while(pendiente&&S){
+      pendiente=false;
+      if(!hayCambiosLocales(getLocal(),getBase()))continue;   // nada mío por guardar
+      try{
+        await runTransaction(db,async tx=>{
+          const ref=doc(db,'config',nombreDoc);
+          const snap=await tx.get(ref);
+          const fresh=snap.exists()?(snap.data().lista||[]):[];
+          tx.set(ref,{lista:mergeListaLocal(fresh,getLocal(),getBase(),mergeItem)});
+        });
+        fallos=0;
+        if(avisado){avisado=false;toast('✅ Conexión de vuelta: ya se guardó todo');}
+      }catch(e){
+        console.warn('guardar '+nombreDoc+':',e?.message||e);
+        pendiente=true;fallos++;
+        if(fallos===3&&!avisado){avisado=true;toast('⚠️ Sin señal: lo anotado se guardará solo al volver la conexión');}
+        await new Promise(r=>setTimeout(r,Math.min(800*fallos,6000)));
+      }
+    }
+    ciclo=null;
+  }
+  return ()=>{
+    pendiente=true;
+    if(!ciclo)ciclo=correr();
+    return Promise.race([ciclo,new Promise(r=>setTimeout(r,2500))]);
+  };
+}
+const saveMesas=crearGuardador('mesas',()=>mesas,()=>lastServerLista,mergeMesa);
+const saveInv=crearGuardador('inventario',()=>inv,()=>lastServerInv,mergeCampos);
 
 // Para toques rápidos (+/-): junta varios toques seguidos en un solo guardado real,
 // para no disparar una transacción de red por cada click en conexiones lentas.
@@ -2745,16 +2915,24 @@ window.vaciarMesa=id=>{
   const m=mesasTemp.find(x=>x.id===id);if(!m)return;
   if(!confirm('¿Vaciar el pedido de '+m.nombre+'? Esto NO cobra ni registra ninguna venta, solo libera la mesa.'))return;
   liberarMesasUnidas(m,mesasTemp);
-  m.pedido={};m.platos={};m.abierta=false;m.cliente='';m.telefono='';m.direccion='';m.abiertaPor='';m.ticketCajaId=null;m.notaGeneral='';m.abiertaEn=null;
+  m.pedido={};m.platos={};m.sueltos={};m.abierta=false;m.cliente='';m.telefono='';m.direccion='';m.abiertaPor='';m.ticketCajaId=null;m.notaGeneral='';m.abiertaEn=null;
   renderMesasAdmin();
   toast('🧹 Mesa vaciada — presiona "Guardar mesas en la nube" para confirmar');
 };
 window.guardarMesasNube=async()=>{
   if(!confirm('¿Guardar cambios?'))return;
   try{
-    await guardarListaFusionada(doc(db,'config','mesas'),mesasTemp,mesasTempBase,lastServerLista);
+    // Combina con lo que hay en el servidor: solo se cambia lo que se tocó en esta pantalla
+    // (nombres, mesas nuevas o quitadas, mesas vaciadas); los pedidos vivos no se tocan.
+    await runTransaction(db,async tx=>{
+      const ref=doc(db,'config','mesas');
+      const snap=await tx.get(ref);
+      const fresh=snap.exists()?(snap.data().lista||[]):[];
+      tx.set(ref,{lista:mergeListaLocal(fresh,mesasTemp,mesasTempBase,mergeMesa)});
+    });
+    mesasTempBase=copiar(mesasTemp);
     toast('✅ Mesas actualizadas');
-  }catch(e){toast('❌ Error al guardar: '+e.message);}
+  }catch(e){toast('❌ No se pudo guardar (revisa la señal) — '+e.message);}
 };
 
 // ════════════════════════════════════════════
@@ -2843,37 +3021,51 @@ window.renderGastos=()=>{
 };
 
 window.confirmarFiado=async()=>{
-  const m=mesas?.find(x=>x.id===mesaAct);if(!m)return;
-  const tot=calcT(m.pedido);if(tot===0){toast('⚠️ Sin pedido');return;}
+  if(cobrando){toast('⏳ Procesando, espera...');return;}
+  const idMesa=mesaAct;const m=mesas?.find(x=>x.id===idMesa);if(!m)return;
+  const pedCobro=copiar(m.pedido||{}),platCobro=copiar(m.platos||{});
+  const tot=calcT(pedCobro);if(tot===0){toast('⚠️ Sin pedido');return;}
   const nomCliente=m.cliente||m.nombre;
   // Construir detalle del pedido
-  const items=Object.entries(m.pedido).filter(([,v])=>v>0).map(([id,c])=>{const p=findP(id);return p?c+'x '+p.nombre:'';}).filter(Boolean).join(', ');
+  const items=Object.entries(pedCobro).filter(([,v])=>v>0).map(([id,c])=>{const p=findP(id);return p?c+'x '+p.nombre:'';}).filter(Boolean).join(', ');
   const now=new Date();
   const fecha=now.toLocaleDateString('es-MX');
   // Buscar si ya tiene fiado este cliente
   const existing=fiados.find(f=>!f.pagado&&f.nombre.toLowerCase()===nomCliente.toLowerCase());
+  cobrando=true;
   try{
+    // Con señal mala no se espera más de 2.5s: Firestore lo termina de mandar solo
+    const espera=p=>{p.catch(e=>console.warn('fiado:',e));return Promise.race([p,new Promise(r=>setTimeout(r,2500))]);};
     if(existing){
       // Agregar a su cuenta existente
       const nuevoMonto=existing.monto+tot;
       const nuevoDetalle=existing.detalle+' | '+fecha+': '+items;
-      await setDoc(doc(db,'fiados',existing._id),{monto:nuevoMonto,detalle:nuevoDetalle},{merge:true});
+      await espera(setDoc(doc(db,'fiados',existing._id),{monto:nuevoMonto,detalle:nuevoDetalle},{merge:true}));
       toast('🤝 Agregado a la cuenta de '+nomCliente+' — Total: $'+nuevoMonto);
     } else {
       // Crear nuevo fiado
-      await addDoc(collection(db,'fiados'),{
+      await espera(addDoc(collection(db,'fiados'),{
         nombre:nomCliente,detalle:items,monto:tot,abonado:0,abonos:[],
         fecha,mesero:S?.nombre||'',pagado:false,ts:serverTimestamp()
-      });
+      }));
       toast('🤝 Fiado registrado: $'+tot+' de '+nomCliente);
     }
-    // Limpiar mesa igual que al cobrar
-    liberarMesasUnidas(m,mesas);
-    m.pedido={};m.platos={};m.abierta=false;m.cliente='';m.telefono='';m.direccion='';m.abiertaPor='';m.ticketCajaId=null;m.notaGeneral='';m.abiertaEn=null;
-    pedTmp={};platosTemp={};
+    // Quitar de la mesa SOLO lo que se fió (igual que al cobrar)
+    const mm=mesas.find(x=>x.id===idMesa)||m;
+    const quedoAlgo=quitarCobrado(mm,pedCobro,platCobro);
+    if(!quedoAlgo){
+      liberarMesasUnidas(mm,mesas);
+      mm.cliente='';mm.telefono='';mm.direccion='';mm.abiertaPor='';mm.ticketCajaId=null;mm.notaGeneral='';mm.abiertaEn=null;
+    }
+    const sigoEnLaMesa=mesaAct===idMesa;
+    if(sigoEnLaMesa){pedTmp=copiar(mm.pedido);platosTemp=copiar(mm.platos);}
     await saveMesas();
-    c('ov-mesa');
+    if(sigoEnLaMesa){
+      if(quedoAlgo){$('cobro-box').style.display='none';$('btn-confirmar').style.display='none';$('btn-fio').style.display='none';$('btn-cobrar').textContent='💳 Cobrar';redibujarMesaAbierta();toast('⚠️ Quedaron $'+calcT(mm.pedido)+' que se anotaron mientras tanto');}
+      else c('ov-mesa');
+    }
   }catch(e){toast('❌ Error al guardar: '+e.message);}
+  finally{cobrando=false;}
 };
 
 window.delGasto=async id=>{

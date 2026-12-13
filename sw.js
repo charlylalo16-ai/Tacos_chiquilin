@@ -1,7 +1,7 @@
 // Service worker del "app shell": solo acelera la carga de los archivos propios
 // (HTML/íconos/manifest). Nunca toca Firebase ni los CDN externos, así que los
 // pedidos/pagos siguen siendo siempre datos en vivo, nunca de caché.
-const CACHE_NAME = 'chiquilin-shell-v2';
+const CACHE_NAME = 'chiquilin-shell-v3';
 const TIMEOUT_MS = 3000;
 
 self.addEventListener('install', () => {
