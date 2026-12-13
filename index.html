@@ -1200,7 +1200,7 @@ window.abrirMesa=mid=>{
   renderPedMod();a('ov-mesa');
 };
 
-function renderPedMod(){
+function renderPedMod(soloVisual){
   // Tacos: con botón de plato
   const renderTacos=(arr,el)=>{
     // Platos ya agregados
@@ -1264,7 +1264,10 @@ function renderPedMod(){
   };
   const r=(arr,el)=>{$(el).innerHTML=(arr||[]).map(p=>`<div class="prow"><span class="pn">${p.nombre}</span><span class="pp">$${p.precio}</span><div class="qty-ctrl"><button class="qty-btn qty-minus" onclick="chQty('${p.id}',-1)">−</button><span class="qty-num" id="q-${p.id}">${pedTmp[p.id]||0}</span><button class="qty-btn qty-plus" onclick="chQty('${p.id}',1)">+</button></div></div>`).join('');};
   renderTacos(menu?.tacos,'pm-tacos');r(menu?.bebidas,'pm-bebidas');r(menu?.consome,'pm-consome');
-  updTot();
+  // soloVisual=true: solo refrescar lo que se ve (usado después de guardar, para no disparar
+  // otro guardado por cada guardado -eso hacía un ciclo sin fin guardando cada 400ms-).
+  if(soloVisual){$('mesa-tot').textContent='$'+calcT(pedTmp);calcCambio();renderLineasParcial();}
+  else updTot();
 }
 let platosTemp = {}; // {id: [{cant,maciza,mix?}, ...]}
 
@@ -1928,7 +1931,7 @@ const saveMesas=async()=>{
     if(m){
       pedTmp=JSON.parse(JSON.stringify(m.pedido||{}));pedTmpBase=JSON.parse(JSON.stringify(pedTmp));
       platosTemp=JSON.parse(JSON.stringify(m.platos||{}));platosTempBase=JSON.parse(JSON.stringify(platosTemp));
-      if($('ov-mesa')?.classList.contains('open'))renderPedMod();
+      if($('ov-mesa')?.classList.contains('open'))renderPedMod(true);
     }
   }
 };
