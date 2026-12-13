@@ -952,7 +952,6 @@ let unsubs=[];
 let intervaloMesas=null;
 let fEst='todos',editProdId=null;
 let mesaAct=null,pedTmp={};
-let pedTmpBase={},platosTempBase={}; // copia de cuando ABRÍ esta mesa, para saber qué agregué/quité YO
 let pagoParcialSel={},procesandoPagoParcial=false;
 let iCat=null,iId=null;
 let fechaMode='hoy';
@@ -975,7 +974,6 @@ const findP=id=>[...(menu?.tacos||[]),...(menu?.bebidas||[]),...(menu?.consome||
 const calcT=ped=>Object.entries(ped||{}).reduce((s,[id,c])=>{const p=findP(id);return s+(p?p.precio*c:0);},0);
 const lerr=m=>{const e=$('lerr');e.textContent=m;e.style.display='block';setTimeout(()=>e.style.display='none',4000);};
 const showLoad=v=>{$('lload').style.display=v?'block':'none';};
-const nuevoIdPlato=()=>'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 
 // AUTH
 
@@ -1182,10 +1180,6 @@ window.abrirMesa=mid=>{
   const m=mesas.find(x=>x.id===mid);if(!m)return;
   if(m.fusionadaCon){toast('🔗 Esta mesa está unida a otra cuenta');window.abrirMesa(m.fusionadaCon);return;}
   mesaAct=mid;pedTmp=JSON.parse(JSON.stringify(m.pedido||{}));platosTemp=JSON.parse(JSON.stringify(m.platos||{}));
-  // A cada plato ya guardado que no tenga id propio (pedidos de antes de este cambio) se le
-  // asigna uno, para poder saber después qué agregué/quité yo sin chocar con otro mesero.
-  Object.values(platosTemp).forEach(lista=>(lista||[]).forEach(pl=>{if(!pl._addId)pl._addId=nuevoIdPlato();}));
-  pedTmpBase=JSON.parse(JSON.stringify(pedTmp));platosTempBase=JSON.parse(JSON.stringify(platosTemp));
   // Si la mesa está libre, limpiar quien la atendió antes
   if(!m.abierta) m.abiertaPor='';
   const lv=m.tipo==='llevar';
@@ -1200,7 +1194,7 @@ window.abrirMesa=mid=>{
   renderPedMod();a('ov-mesa');
 };
 
-function renderPedMod(soloVisual){
+function renderPedMod(){
   // Tacos: con botón de plato
   const renderTacos=(arr,el)=>{
     // Platos ya agregados
@@ -1264,10 +1258,7 @@ function renderPedMod(soloVisual){
   };
   const r=(arr,el)=>{$(el).innerHTML=(arr||[]).map(p=>`<div class="prow"><span class="pn">${p.nombre}</span><span class="pp">$${p.precio}</span><div class="qty-ctrl"><button class="qty-btn qty-minus" onclick="chQty('${p.id}',-1)">−</button><span class="qty-num" id="q-${p.id}">${pedTmp[p.id]||0}</span><button class="qty-btn qty-plus" onclick="chQty('${p.id}',1)">+</button></div></div>`).join('');};
   renderTacos(menu?.tacos,'pm-tacos');r(menu?.bebidas,'pm-bebidas');r(menu?.consome,'pm-consome');
-  // soloVisual=true: solo refrescar lo que se ve (usado después de guardar, para no disparar
-  // otro guardado por cada guardado -eso hacía un ciclo sin fin guardando cada 400ms-).
-  if(soloVisual){$('mesa-tot').textContent='$'+calcT(pedTmp);calcCambio();renderLineasParcial();}
-  else updTot();
+  updTot();
 }
 let platosTemp = {}; // {id: [{cant,maciza,mix?}, ...]}
 
@@ -1303,7 +1294,7 @@ window.agregarPlatoMix=async()=>{
   const primerIdMix=Object.keys(mix)[0];
   if(!platosTemp[primerIdMix]) platosTemp[primerIdMix]=[];
   const notaPlato=document.getElementById('inp-nota-plato')?.value.trim()||'';
-  platosTemp[primerIdMix].push({cant:totalCant,maciza:0,mix,nota:notaPlato,_addId:nuevoIdPlato()});
+  platosTemp[primerIdMix].push({cant:totalCant,maciza:0,mix,nota:notaPlato});
   const inpNota=document.getElementById('inp-nota-plato');if(inpNota)inpNota.value='';
   // Limpiar inputs
   menu.tacos.forEach(p=>{
@@ -1467,7 +1458,7 @@ window.unirMesa=async(guestId)=>{
 
   Object.entries(g.pedido||{}).forEach(([id,c])=>{pedTmp[id]=(pedTmp[id]||0)+c;});
   Object.entries(g.platos||{}).forEach(([id,lista])=>{
-    const marcados=(lista||[]).map(pl=>({...pl,_fusionDe:guestId,_addId:pl._addId||nuevoIdPlato()}));
+    const marcados=(lista||[]).map(pl=>({...pl,_fusionDe:guestId}));
     platosTemp[id]=(platosTemp[id]||[]).concat(marcados);
   });
   g.pedido={};g.platos={};g.abierta=false;g.cliente='';g.telefono='';g.direccion='';g.abiertaPor='';g.ticketCajaId=null;g.abiertaEn=null;
@@ -1851,90 +1842,22 @@ function mergeListaLocal(freshLista,localLista,baseLista){
 // real sigue llegando aunque la escritura esté fallando) y se manda con un guardado simple,
 // para no perder el pedido, no dejar a nadie trabado cobrando, y sin volver a pisar a ciegas
 // lo que otro dispositivo haya guardado mientras tanto.
-// `ajustar(localLista,freshLista)` -opcional- corre justo antes de decidir qué se guarda, para
-// poder corregir el objeto local con algo más fino que "todo o nada" (ver saveMesas).
-async function guardarListaFusionada(ref,localLista,baseLista,ultimaConocidaServidor,ajustar){
+async function guardarListaFusionada(ref,localLista,baseLista,ultimaConocidaServidor){
   try{
     await Promise.race([
       runTransaction(db,async tx=>{
         const snap=await tx.get(ref);
         const freshLista=snap.exists()?(snap.data().lista||[]):[];
-        if(ajustar)ajustar(localLista,freshLista);
         tx.set(ref,{lista:mergeListaLocal(freshLista,localLista,baseLista)});
       }),
       new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout de guardado')),2500))
     ]);
   }catch(e){
     const mejorFresca=ultimaConocidaServidor||baseLista;
-    if(ajustar)ajustar(localLista,mejorFresca);
     await setDoc(ref,{lista:mergeListaLocal(mejorFresca,localLista,baseLista)});
   }
 }
-
-// Fusión fina del pedido (cantidades) y los platos (combos) de la mesa que tengo abierta
-// ahora mismo, para cuando OTRO mesero anotó en la MISMA mesa al mismo tiempo: en vez de que
-// gane "quien guardó al último" (lo que revolvía o borraba lo que el otro acababa de anotar),
-// se combina lo que cada quien agregó o quitó.
-function calcularDeltaPedido(actual,base){
-  const delta={};
-  new Set([...Object.keys(actual||{}),...Object.keys(base||{})]).forEach(id=>{
-    const d=(actual?.[id]||0)-(base?.[id]||0);
-    if(d!==0)delta[id]=d;
-  });
-  return delta;
-}
-function aplicarDeltaPedido(freshPedido,delta){
-  const resultado={...(freshPedido||{})};
-  Object.entries(delta).forEach(([id,d])=>{resultado[id]=Math.max(0,(resultado[id]||0)+d);});
-  return resultado;
-}
-function calcularCambiosPlatos(actual,base){
-  const agregados={},quitadosIds=new Set();
-  new Set([...Object.keys(actual||{}),...Object.keys(base||{})]).forEach(pid=>{
-    const listaActual=actual?.[pid]||[],listaBase=base?.[pid]||[];
-    const idsActuales=new Set(listaActual.map(e=>e._addId).filter(Boolean));
-    const idsBase=new Set(listaBase.map(e=>e._addId).filter(Boolean));
-    const nuevos=listaActual.filter(e=>e._addId&&!idsBase.has(e._addId));
-    if(nuevos.length)agregados[pid]=nuevos;
-    listaBase.forEach(e=>{if(e._addId&&!idsActuales.has(e._addId))quitadosIds.add(e._addId);});
-  });
-  return{agregados,quitadosIds};
-}
-function aplicarCambiosPlatos(freshPlatos,cambios){
-  const resultado={};
-  Object.entries(freshPlatos||{}).forEach(([pid,lista])=>{
-    const filtrada=(lista||[]).filter(e=>!(e._addId&&cambios.quitadosIds.has(e._addId)));
-    if(filtrada.length)resultado[pid]=filtrada;
-  });
-  Object.entries(cambios.agregados).forEach(([pid,nuevos])=>{
-    const existentesIds=new Set((resultado[pid]||[]).map(e=>e._addId));
-    const faltantes=nuevos.filter(e=>!existentesIds.has(e._addId));
-    if(faltantes.length)resultado[pid]=[...(resultado[pid]||[]),...faltantes];
-  });
-  return resultado;
-}
-
-const saveMesas=async()=>{
-  const mesaActAlEntrar=mesaAct;
-  await guardarListaFusionada(doc(db,'config','mesas'),mesas,lastServerLista,null,(localLista,freshLista)=>{
-    if(mesaActAlEntrar==null)return;
-    const localM=localLista.find(x=>x.id===mesaActAlEntrar);
-    const freshM=freshLista.find(x=>x.id===mesaActAlEntrar);
-    if(!localM||!freshM)return;
-    localM.pedido=aplicarDeltaPedido(freshM.pedido,calcularDeltaPedido(pedTmp,pedTmpBase));
-    localM.platos=aplicarCambiosPlatos(freshM.platos,calcularCambiosPlatos(platosTemp,platosTempBase));
-  });
-  // Si sigo en la misma mesa, actualizar mi copia de trabajo con lo recién fusionado -así veo
-  // lo que agregó otro mesero y mis próximos cambios parten de ahí, no de lo que ya quedó viejo.
-  if(mesaAct===mesaActAlEntrar){
-    const m=mesas.find(x=>x.id===mesaAct);
-    if(m){
-      pedTmp=JSON.parse(JSON.stringify(m.pedido||{}));pedTmpBase=JSON.parse(JSON.stringify(pedTmp));
-      platosTemp=JSON.parse(JSON.stringify(m.platos||{}));platosTempBase=JSON.parse(JSON.stringify(platosTemp));
-      if($('ov-mesa')?.classList.contains('open'))renderPedMod(true);
-    }
-  }
-};
+const saveMesas=async()=>guardarListaFusionada(doc(db,'config','mesas'),mesas,lastServerLista);
 const saveInv=async()=>guardarListaFusionada(doc(db,'config','inventario'),inv,lastServerInv);
 
 // Para toques rápidos (+/-): junta varios toques seguidos en un solo guardado real,
