@@ -133,7 +133,7 @@ body{font-family:'Nunito',sans-serif;background:var(--cafe);color:var(--crema);m
     <div>
       <div class="h-title">Caja</div>
       <div class="h-sub" id="h-sub">El Chiquilín · Caja</div>
-      <div class="h-sub">v13.12.26-E</div>
+      <div class="h-sub">v13.12.26-F</div>
     </div>
     <div class="h-right">
       <div class="h-status" id="bt-status">
@@ -222,6 +222,19 @@ function guardarYaListos(){
   Object.keys(localStorage).forEach(k=>{if(k.startsWith('yaListos_')&&k!=='yaListos_'+hoy)localStorage.removeItem(k);});
 }
 
+// Cada vez que el mesero manda (📤) el pedido lleva un "envio" distinto. Lo ya impreso se recuerda
+// por ticket+envío: si lo vuelven a mandar con cambios (aunque sea mientras se imprimía) sale otra vez.
+const claveImp=h=>h._id+(h.envio?'|'+h.envio:'');
+// Turnos ya asignados en este celular: nunca se le da otro número al mismo ticket
+const keyTurnos=()=>'turnosAsig_'+new Date().toLocaleDateString('es-MX').replace(/\//g,'-');
+let turnosAsig={};try{turnosAsig=JSON.parse(localStorage.getItem(keyTurnos())||'{}');}catch(e){}
+function guardarTurnosAsig(){
+  try{
+    localStorage.setItem(keyTurnos(),JSON.stringify(turnosAsig));
+    Object.keys(localStorage).forEach(k=>{if(k.startsWith('turnosAsig_')&&k!==keyTurnos())localStorage.removeItem(k);});
+  }catch(e){}
+}
+const turnoEscrito=new Set();
 const $=id=>document.getElementById(id);
 const escHtml=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 const toast=m=>{const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(t._t);t._t=setTimeout(()=>t.style.display='none',2800);};
@@ -245,11 +258,18 @@ function suscribir(){
       const hdr=$('h-sub');if(hdr)hdr.textContent='El Chiquilín · '+deHoy.length+' tickets hoy';
       // Asignar turno a tickets nuevos sin turno
       for(const h of deHoy){
-        if((h.turno===null||h.turno===undefined)&&!h.impreso&&!h.descartado){
-          const t=siguienteTurnoLocal();
-          h.turno=t;
-          // Guardar turno en Firebase
-          setDoc(doc(db,'tickets_caja',h._id),{turno:t},{merge:true}).catch(e=>console.warn('turno:',e));
+        if(h.turno!==null&&h.turno!==undefined)continue;
+        let t=turnosAsig[h._id];
+        if(!t){
+          if(h.impreso||h.descartado)continue;
+          t=siguienteTurnoLocal();
+          turnosAsig[h._id]=t;guardarTurnosAsig();
+        }
+        h.turno=t;
+        // Guardar turno en Firebase (una vez por sesión; si se pierde, se vuelve a escribir al recargar)
+        if(!turnoEscrito.has(h._id)){
+          turnoEscrito.add(h._id);
+          setDoc(doc(db,'tickets_caja',h._id),{turno:t},{merge:true}).catch(e=>{turnoEscrito.delete(h._id);console.warn('turno:',e);});
         }
       }
       // Si un ticket fue actualizado, quitarlo de yaListos para reimprimir
@@ -260,8 +280,10 @@ function suscribir(){
         }
       });
       // Excluir los ya procesados
-      pendientes=deHoy.filter(h=>!h.impreso&&!h.descartado&&!yaListos.has(h._id));
-      impresos=deHoy.filter(h=>h.impreso&&!h.descartado);
+      const porImprimir=h=>!h.descartado&&!yaListos.has(h._id)&&!yaListos.has(claveImp(h))
+        &&(!h.impreso||(h.envio&&h.impresoEnvio!==h.envio));
+      pendientes=deHoy.filter(porImprimir);
+      impresos=deHoy.filter(h=>h.impreso&&!h.descartado&&!pendientes.includes(h));
       countImp=impresos.length;
       renderEstado();
       renderPendientes();
@@ -322,7 +344,7 @@ function renderPendientes(){
 
 function renderHistorial(){
   const lista=$('lista-hist');
-  const todosImpresos=[...impresos,...pendientes.filter(h=>yaListos.has(h._id)&&!impresos.find(i=>i._id===h._id))];
+  const todosImpresos=[...impresos,...pendientes.filter(h=>(yaListos.has(h._id)||yaListos.has(claveImp(h)))&&!impresos.find(i=>i._id===h._id))];
   if(!todosImpresos.length){lista.innerHTML='<p style="color:rgba(255,249,238,0.2);font-size:12px;font-weight:600;padding:8px;">Sin tickets impresos hoy</p>';return;}
   lista.innerHTML=todosImpresos.sort((a,b)=>(a.turno||0)-(b.turno||0)).map(h=>
     '<div class="hist-item">'
@@ -367,12 +389,13 @@ function buildResumen(h){
 // ── IMPRIMIR ──
 async function imprimirSiguiente(){
   if(!pendientes.length||!btChar||imprimiendoId)return;
-  const siguiente=[...pendientes].filter(h=>!h._marcado).sort((a,b)=>(a.turno||999)-(b.turno||999))[0];
-  await imprimirTicket(siguiente._id);
+  const siguiente=[...pendientes].filter(h=>!h._marcado&&!yaListos.has(claveImp(h))).sort((a,b)=>(a.turno||999)-(b.turno||999))[0];
+  if(siguiente) await imprimirTicket(siguiente._id);
 }
 
 window.imprimirTicket=async(id)=>{
   const h=pendientes.find(x=>x._id===id);if(!h)return;
+  if(yaListos.has(claveImp(h)))return; // esta versión ya salió
   if(!btChar){toast('⚠️ Conecta la impresora primero');return;}
   if(imprimiendoId){toast('⏳ Espera...');return;}
   imprimiendoId=id;
@@ -382,9 +405,14 @@ window.imprimirTicket=async(id)=>{
   try{
     const bytes=buildEscPos(h);
     await enviarAImpresora(bytes);
-    yaListos.add(id);
+    const clave=claveImp(h);
+    yaListos.add(clave);
     guardarYaListos();
-    await marcarImpreso(id);
+    // Mientras se imprimía pudo llegar otra copia de la lista: quitar ya esta versión
+    pendientes=pendientes.filter(x=>claveImp(x)!==clave);
+    renderEstado();renderPendientes();renderHistorial();
+    // Sin esperar a Firebase: si Caja se queda sin señal, sigue imprimiendo lo que ya tiene
+    marcarImpreso(id,h.envio);
     toast('✅ #'+(h.turno||'')+ ' impreso');
     imprimiendoId=null;
     // Auto siguiente — esperar un poco para que Firebase actualice
@@ -400,18 +428,19 @@ window.imprimirTicket=async(id)=>{
 };
 
 window.marcarHecho=async(id)=>{
-  yaListos.add(id);
+  const h=pendientes.find(x=>x._id===id);
+  yaListos.add(h?claveImp(h):id);
   guardarYaListos();
   renderPendientes();
   renderEstado();
   renderHistorial();
-  await marcarImpreso(id);
+  await marcarImpreso(id,h?.envio);
   toast('✓ Hecho');
 };
 
-window.marcarImpreso=async(id)=>{
+window.marcarImpreso=async(id,envio)=>{
   try{
-    await setDoc(doc(db,'tickets_caja',id),{impreso:true,actualizado:false,impresoPor:'caja',impresoTs:serverTimestamp()},{merge:true});
+    await setDoc(doc(db,'tickets_caja',id),{impreso:true,actualizado:false,impresoEnvio:envio||null,impresoPor:'caja',impresoTs:serverTimestamp()},{merge:true});
   }catch(e){
     console.warn('marcarImpreso error:',e.message);
     // Marcar localmente si falla Firebase
@@ -422,7 +451,8 @@ window.marcarImpreso=async(id)=>{
 };
 
 window.eliminarTicket=async(id)=>{
-  yaListos.add(id);
+  const h=pendientes.find(x=>x._id===id);
+  yaListos.add(h?claveImp(h):id);
   guardarYaListos();
   renderPendientes();
   renderEstado();
